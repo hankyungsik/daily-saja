@@ -10,10 +10,12 @@
   python send.py              # 발송 후 state/sent.json에 기록
   python send.py --no-record  # 발송만 하고 기록하지 않음 (테스트용)
   python send.py --dry-run    # 발송하지 않고 preview.html만 생성
-  python send.py --scheduled  # 예약 실행: 주말·당일 발송분은 건너뛰고, 이르면 06:58까지 기다렸다 발송
+  python send.py --scheduled  # 예약 실행: 주말·당일 발송분은 건너뛰고, 00:30~06:00 사이에 시작하면 06:00까지 기다렸다 발송
 """
 import argparse
+import email
 import html
+import imaplib
 import json
 import os
 import random
@@ -22,8 +24,9 @@ import sys
 import time
 from datetime import datetime, time as dtime, timedelta, timezone
 from email.mime.multipart import MIMEMultipart
+from email.header import decode_header, make_header
 from email.mime.text import MIMEText
-from email.utils import formataddr
+from email.utils import formataddr, parsedate_to_datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -33,7 +36,9 @@ KST = timezone(timedelta(hours=9))
 PER_DAY = 3
 SHUFFLE_SEED = 20261008
 WEEKDAYS = "월화수목금토일"
-SEND_AT = dtime(6, 58)  # KST
+SEND_AT = dtime(6, 0)  # KST
+# GitHub 작업은 최대 6시간까지만 돈다. 이보다 이르게 시작한 예약 실행은 기다리지 않고 끝낸다.
+WAIT_FROM = dtime(0, 30)  # KST
 
 
 def load_idioms():
@@ -173,6 +178,42 @@ def render_text(items, today):
     return "\n".join(lines)
 
 
+def sent_today_in_gmail(today):
+    """Gmail 보낸편지함에 오늘(KST) 자 사자성어 메일이 있으면 True. 확인할 수 없으면 None."""
+    try:
+        user = os.environ["GMAIL_USER"]
+        password = os.environ["GMAIL_APP_PASSWORD"].replace(" ", "")
+        since = (today - timedelta(days=1)).strftime("%d-%b-%Y")
+        with imaplib.IMAP4_SSL("imap.gmail.com", timeout=30) as m:
+            m.login(user, password)
+            _, boxes = m.list()
+            sent_box = next(b.decode().rsplit(' "/" ', 1)[1] for b in boxes if b"\\Sent" in b)
+            m.select(sent_box, readonly=True)
+            _, data = m.uid("SEARCH", None, "SINCE", since)
+            uids = data[0].split() if data and data[0] else []
+            if not uids:
+                return False
+            _, rows = m.uid("FETCH", b",".join(uids), "(BODY.PEEK[HEADER.FIELDS (SUBJECT DATE)])")
+            for row in rows:
+                if not isinstance(row, tuple):
+                    continue
+                msg = email.message_from_bytes(row[1])
+                subject = str(make_header(decode_header(msg.get("Subject", ""))))
+                when = parsedate_to_datetime(msg["Date"]).astimezone(KST).date()
+                if subject.startswith("[오늘의 사자성어]") and when == today:
+                    return True
+        return False
+    except Exception as e:  # 확인이 안 되면 발송 기록(state)만 믿는다
+        print(f"보낸편지함 확인 실패: {type(e).__name__}", flush=True)
+        return None
+
+
+def already_sent(state, today):
+    if any(h["date"] == today.isoformat() for h in state["history"]):
+        return True
+    return sent_today_in_gmail(today) is True
+
+
 def send_mail(subject, html_body, text_body):
     user = os.environ["GMAIL_USER"]
     password = os.environ["GMAIL_APP_PASSWORD"].replace(" ", "")
@@ -207,14 +248,21 @@ def main():
         if today.weekday() >= 5:
             print("주말이라 건너뜁니다.")
             return
-        if any(h["date"] == today.isoformat() for h in state["history"]):
+        if already_sent(state, today):
             print("오늘 이미 발송했습니다.")
             return
         send_at = datetime.combine(today, SEND_AT, tzinfo=KST)
+        if now.time() < WAIT_FROM:
+            print(f"{WAIT_FROM:%H:%M} 전이라 기다리지 않고 끝냅니다. 뒤이은 예약 실행이 보냅니다.")
+            return
         if now < send_at:
             wait = (send_at - now).total_seconds()
             print(f"{send_at:%H:%M} KST까지 {wait / 60:.0f}분 대기합니다.", flush=True)
             time.sleep(wait)
+            if already_sent(state, today):
+                print("기다리는 사이 이미 발송됐습니다.")
+                return
+        # 06:00이 지나 시작한 실행은 늦었더라도 바로 보낸다 (그날 거르지 않도록).
 
     items = pick(load_idioms(), state)
 
