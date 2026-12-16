@@ -2,12 +2,11 @@ name: 오늘의 사자성어
 
 on:
   schedule:
-    # GitHub 예약 실행은 몇 시간씩 늦게 시작되기도 하므로 새벽부터 세 번 깨워 둔다.
-    # 먼저 시작된 실행이 06:58 KST까지 기다렸다 보내고, 나머지는 이미 보냈으면 건너뛴다.
-    # 한국시간 월~금 02:10 / 04:10 / 06:10 = UTC 일~목 17:10 / 19:10 / 21:10
-    - cron: "10 17 * * 0-4"
-    - cron: "10 19 * * 0-4"
-    - cron: "10 21 * * 0-4"
+    # GitHub 예약 실행은 몇 시간씩 늦게 시작되므로 매시간 깨워 둔다.
+    # 00:30~06:00 KST에 시작한 실행이 06:00까지 기다렸다 보내고,
+    # 그 시간대에 시작한 실행이 없으면 06:00 이후 처음 시작한 실행이 바로 보낸다.
+    # 이미 보낸 날, 주말, 00:30 전에 시작한 실행은 곧바로 끝난다.
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       record:
@@ -25,9 +24,12 @@ concurrency:
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 340
+    timeout-minutes: 360
     steps:
+      # 줄을 서 있다 시작한 실행도 앞 실행이 남긴 최신 발송 기록을 보도록 기본 브랜치의 최신본을 받는다.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
 
       - uses: actions/setup-python@v5
         with:
