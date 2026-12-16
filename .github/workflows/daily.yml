@@ -13,6 +13,10 @@ on:
         description: "발송 기록 남기기 (끄면 테스트 발송)"
         type: boolean
         default: true
+      scheduled:
+        description: "예약 발송처럼 처리 (06:00까지 기다리고, 이미 보냈으면 건너뜀)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -41,7 +45,7 @@ jobs:
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: |
-          if [ "${{ github.event_name }}" = "schedule" ]; then
+          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ inputs.scheduled }}" = "true" ]; then
             python send.py --scheduled
           elif [ "${{ inputs.record }}" = "false" ]; then
             python send.py --no-record
